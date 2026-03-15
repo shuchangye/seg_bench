@@ -1,0 +1,14 @@
+# UPerNet (HF) - pip install transformers
+seed: 42
+model:
+  name: upernet
+  encoder: convnext-tiny   # convnext-tiny, convnext-base, swin-tiny, swin-base
+train:
+  batch_size: 4
+  epochs: 10
+  lr: 6.0e-5
+  image_size: [256, 256]
+  view_type: null
+  max_train: null
+  max_val: null
+  num_workers: 0

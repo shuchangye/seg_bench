@@ -1,0 +1,14 @@
+# UTNet (MICCAI 2021) - clone to benchmark/external_repos/utnet or set UTNET_PATH
+seed: 42
+model:
+  name: utnet
+  encoder: "32"   # base_chan (default 32)
+train:
+  batch_size: 8
+  epochs: 10
+  lr: 1.0e-3
+  image_size: [256, 256]
+  view_type: null
+  max_train: null
+  max_val: null
+  num_workers: 4

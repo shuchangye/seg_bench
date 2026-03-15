@@ -1,0 +1,4 @@
+# SETR (CVPR 2021) - external: https://github.com/rawmean/SETR
+external: true
+model:
+  name: setr

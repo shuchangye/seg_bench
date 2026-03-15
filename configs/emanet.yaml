@@ -1,0 +1,4 @@
+# EMANet (CVPR 2019) - external: https://github.com/open-mmlab/mmsegmentation
+external: true
+model:
+  name: emanet

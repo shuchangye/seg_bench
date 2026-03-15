@@ -1,0 +1,15 @@
+# DAEFormer (2024) — Dual Attention Efficient transformer for 2D medical segmentation.
+# Clone: git clone https://github.com/xmindflow/DAEFormer benchmark/external_repos/daeformer
+seed: 42
+model:
+  name: daeformer
+  encoder: null
+train:
+  batch_size: 4
+  epochs: 10
+  lr: 1.0e-4
+  image_size: [224, 224]
+  view_type: null
+  max_train: null
+  max_val: null
+  num_workers: 0

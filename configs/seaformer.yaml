@@ -1,0 +1,4 @@
+# SeaFormer (ICLR 2023) - external: https://github.com/fudan-zvg/SeaFormer
+external: true
+model:
+  name: seaformer

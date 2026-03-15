@@ -1,0 +1,4 @@
+# PointRend (CVPR 2020) - external: https://github.com/facebookresearch/detectron2
+external: true
+model:
+  name: pointrend

@@ -1,0 +1,14 @@
+# TransUNet - requires: git clone https://github.com/Beckschen/TransUNet benchmark/models/transunet_repo
+seed: 42
+model:
+  name: transunet
+  encoder: null
+train:
+  batch_size: 4
+  epochs: 10
+  lr: 1.0e-3
+  image_size: [256, 256]
+  view_type: null
+  max_train: null
+  max_val: null
+  num_workers: 0

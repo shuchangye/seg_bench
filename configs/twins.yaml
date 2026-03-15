@@ -1,0 +1,4 @@
+# Twins (NeurIPS 2021) - external: https://github.com/LvanAI/Twins
+external: true
+model:
+  name: twins

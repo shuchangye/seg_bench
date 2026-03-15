@@ -1,0 +1,4 @@
+# Gated-SCNN (ICCV 2019) - external: https://github.com/nvidia/nvidia-semantic-segmentation
+external: true
+model:
+  name: gated_scnn

@@ -1,0 +1,17 @@
+# SAM-HQ (NeurIPS 2023) — higher-quality SAM masks, zero-shot evaluation only.
+# Install: pip install segment-anything-hq
+# Checkpoint: https://huggingface.co/lkeab/hq-sam
+#   wget https://huggingface.co/lkeab/hq-sam/resolve/main/sam_hq_vit_h.pth -P checkpoints/
+# Or download via setup.py once support is added.
+
+model:
+  name: samhq
+  encoder: vit_h          # vit_h | vit_l | vit_b | vit_tiny
+  sam_checkpoint: checkpoints/sam_hq_vit_h.pth
+  mode: oracle_point       # oracle_point | amg
+
+train:
+  image_size: [512, 512]
+  view_type: null
+  max_val: 200
+  num_workers: 0

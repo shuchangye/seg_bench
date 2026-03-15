@@ -1,0 +1,20 @@
+# Segment Anything Model (SAM) - ICCV 2023
+# Zero-shot evaluation only (no training).
+# Requires checkpoint: https://dl.fbaipublicfiles.com/segment_anything/sam_vit_h_4b8939.pth
+# Run with evaluate.py, not train_eval.py:
+#   python evaluate.py --config configs/sam.yaml \
+#       --sam-checkpoint /path/to/sam_vit_h_4b8939.pth \
+#       --sam-mode oracle_point \
+#       --dataset-dir ../radgenome_views_hf --output-dir runs/sam_oracle
+
+model:
+  name: sam
+  encoder: vit_h        # vit_h | vit_l | vit_b
+  sam_checkpoint: checkpoints/sam_vit_h_4b8939.pth  # downloaded by scripts/setup.py
+  mode: oracle_point    # oracle_point | amg
+
+train:
+  image_size: [512, 512]
+  view_type: null
+  max_val: 200
+  num_workers: 0

@@ -1,0 +1,4 @@
+# MedNeXt (MIDL 2023) - external: https://github.com/MIC-DKFZ/mednext
+external: true
+model:
+  name: mednext

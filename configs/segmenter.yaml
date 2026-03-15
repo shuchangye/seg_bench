@@ -1,0 +1,4 @@
+# Segmenter (ICCV 2021) - external: https://github.com/rstrudel/segmenter
+external: true
+model:
+  name: segmenter

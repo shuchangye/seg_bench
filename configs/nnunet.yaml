@@ -1,0 +1,4 @@
+# nnUNet (Nature Methods 2021) - external: https://github.com/MIC-DKFZ/nnUNet
+external: true
+model:
+  name: nnunet

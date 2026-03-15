@@ -1,0 +1,17 @@
+# VM-UNet (2024) — Vision Mamba UNet for 2D medical image segmentation.
+# Clone: git clone https://github.com/JCruan519/VM-UNet benchmark/external_repos/vmunet
+# Install: pip install mamba-ssm causal-conv1d
+# Or via setup.py: python scripts/setup.py (once support is added)
+seed: 42
+model:
+  name: vmunet
+  encoder: null
+train:
+  batch_size: 4
+  epochs: 10
+  lr: 1.0e-4
+  image_size: [256, 256]
+  view_type: null
+  max_train: null
+  max_val: null
+  num_workers: 0

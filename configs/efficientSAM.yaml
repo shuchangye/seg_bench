@@ -1,0 +1,15 @@
+# EfficientSAM (CVPR 2024) — lightweight SAM via masked image pretraining, zero-shot.
+# Clone: git clone https://github.com/yformer/EfficientSAM benchmark/external_repos/efficientsam
+# Weights are bundled in the repo under weights/efficient_sam_vits.pt (vits) or efficient_sam_vitt.pt (vitt)
+
+model:
+  name: efficientsam
+  encoder: vits            # vits (small, recommended) | vitt (tiny, fastest)
+  # sam_checkpoint: ""     # optional override; builder loads bundled weights by default
+  mode: oracle_point       # oracle_point | amg
+
+train:
+  image_size: [512, 512]
+  view_type: null
+  max_val: 200
+  num_workers: 0

@@ -1,0 +1,14 @@
+# Swin-UNet - requires: git clone https://github.com/HuCaoFighting/Swin-Unet benchmark/models/swinunet_repo
+seed: 42
+model:
+  name: swinunet
+  encoder: null
+train:
+  batch_size: 16
+  epochs: 10
+  lr: 1.0e-4
+  image_size: [224, 224]   # must be divisible by patch_size(4)*window_size(7)=28
+  view_type: null
+  max_train: null
+  max_val: null
+  num_workers: 8

@@ -1,0 +1,4 @@
+# HRNet+OCR (ECCV 2020) - external: https://github.com/HRNet/HRNet-Semantic-Segmentation
+external: true
+model:
+  name: hrnet_ocr

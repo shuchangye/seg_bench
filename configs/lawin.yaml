@@ -1,0 +1,4 @@
+# Lawin (2022) - external: https://github.com/mikehaku/lawin_train_master
+external: true
+model:
+  name: lawin

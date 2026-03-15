@@ -1,0 +1,4 @@
+# BiSeNet (ECCV 2018) - external: https://github.com/KudoKhang/BiSeNet
+external: true
+model:
+  name: bisenet

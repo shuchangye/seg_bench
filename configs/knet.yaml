@@ -1,0 +1,4 @@
+# K-Net (NeurIPS 2021) - external: https://github.com/ZwwWayne/K-Net
+external: true
+model:
+  name: knet

@@ -1,0 +1,4 @@
+# OneFormer (CVPR 2023) - external: https://github.com/SHI-Labs/OneFormer
+external: true
+model:
+  name: oneformer

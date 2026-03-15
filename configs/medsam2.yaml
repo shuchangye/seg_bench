@@ -1,0 +1,4 @@
+# MedSAM2 (2024) - external: https://github.com/SuperMedIntel/Medical-SAM2
+external: true
+model:
+  name: medsam2

@@ -1,0 +1,4 @@
+# MaskFormer (NeurIPS 2021) - external: https://github.com/facebookresearch/MaskFormer
+external: true
+model:
+  name: maskformer

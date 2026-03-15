@@ -1,0 +1,726 @@
+"""
+SOTA segmentation models: SegFormer (HF), DPT (HF), TransUNet, Swin-UNet (optional local clones).
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any
+
+import torch
+import torch.nn as nn
+
+# -----------------------------------------------------------------------------
+# SegFormer (Hugging Face) - pip install transformers
+# -----------------------------------------------------------------------------
+
+def _get_segformer(
+    variant: str,
+    num_classes: int,
+    in_channels: int = 3,
+    **kwargs: Any,
+) -> nn.Module:
+    try:
+        from transformers import SegformerForSemanticSegmentation
+    except ImportError:
+        raise ImportError("SegFormer requires: pip install transformers")
+
+    model = SegformerForSemanticSegmentation.from_pretrained(
+        f"nvidia/mit-{variant}",
+        num_labels=num_classes,
+        ignore_mismatched_sizes=True,
+    )
+    if in_channels != 3:
+        model.segformer.encoder.patch_embed.projection = nn.Conv2d(
+            in_channels, model.config.hidden_sizes[0], kernel_size=7, stride=4, padding=3
+        )
+    return SegFormerWrapper(model, num_classes)
+
+
+class SegFormerWrapper(nn.Module):
+    """Wraps HF SegFormer: forward returns [N, C, H, W] logits (upsampled to input size)."""
+
+    def __init__(self, model: nn.Module, num_classes: int):
+        super().__init__()
+        self.model = model
+        self.num_classes = num_classes
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        # x: [N, 3, H, W]
+        out = self.model(pixel_values=x).logits  # [N, C, H/4, W/4]
+        if out.shape[2:] != x.shape[2:]:
+            out = nn.functional.interpolate(
+                out, size=x.shape[2:], mode="bilinear", align_corners=False
+            )
+        return out
+
+
+# -----------------------------------------------------------------------------
+# DPT (Hugging Face) - pip install transformers
+# -----------------------------------------------------------------------------
+
+def _get_dpt(
+    variant: str,
+    num_classes: int,
+    in_channels: int = 3,
+    **kwargs: Any,
+) -> nn.Module:
+    try:
+        from transformers import DPTForSemanticSegmentation
+    except ImportError:
+        raise ImportError("DPT requires: pip install transformers")
+
+    # HF: Intel/dpt-large-ade (ViT-L), Intel/dpt-hybrid-semantic (ViT-Hybrid) if available
+    model_id = "Intel/dpt-large-ade" if variant == "large" else "Intel/dpt-large-ade"
+    model = DPTForSemanticSegmentation.from_pretrained(
+        model_id,
+        num_labels=num_classes,
+        ignore_mismatched_sizes=True,
+    )
+    if in_channels != 3:
+        # DPT ViT patch embedding: patch_size=16
+        if hasattr(model, "dpt") and hasattr(model.dpt, "embeddings"):
+            emb = model.dpt.embeddings
+            if hasattr(emb, "patch_embed") and hasattr(emb.patch_embed, "projection"):
+                emb.patch_embed.projection = nn.Conv2d(
+                    in_channels,
+                    model.config.hidden_size,
+                    kernel_size=16,
+                    stride=16,
+                    padding=0,
+                )
+    return DPTWrapper(model, num_classes)
+
+
+class DPTWrapper(nn.Module):
+    """Wraps HF DPT: forward returns [N, C, H, W] logits (upsampled to input size)."""
+
+    def __init__(self, model: nn.Module, num_classes: int):
+        super().__init__()
+        self.model = model
+        self.num_classes = num_classes
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        out = self.model(pixel_values=x).logits
+        if out.shape[2:] != x.shape[2:]:
+            out = nn.functional.interpolate(
+                out, size=x.shape[2:], mode="bilinear", align_corners=False
+            )
+        return out
+
+
+# -----------------------------------------------------------------------------
+# UPerNet (Hugging Face) - pip install transformers
+# -----------------------------------------------------------------------------
+
+def _get_upernet(
+    variant: str,
+    num_classes: int,
+    in_channels: int = 3,
+    **kwargs: Any,
+) -> nn.Module:
+    try:
+        from transformers import UperNetForSemanticSegmentation
+    except ImportError:
+        raise ImportError("UPerNet requires: pip install transformers")
+
+    model_id = f"openmmlab/upernet-{variant}" if variant else "openmmlab/upernet-convnext-tiny"
+    if variant not in ("convnext-tiny", "convnext-base", "swin-tiny", "swin-base"):
+        model_id = "openmmlab/upernet-convnext-tiny"
+    try:
+        model = UperNetForSemanticSegmentation.from_pretrained(
+            model_id,
+            num_labels=num_classes,
+            ignore_mismatched_sizes=True,
+        )
+    except Exception:
+        model = UperNetForSemanticSegmentation.from_pretrained(
+            "openmmlab/upernet-convnext-tiny",
+            num_labels=num_classes,
+            ignore_mismatched_sizes=True,
+        )
+    return UPerNetWrapper(model, num_classes)
+
+
+class UPerNetWrapper(nn.Module):
+    """Wraps HF UPerNet: forward returns [N, C, H, W] logits."""
+
+    def __init__(self, model: nn.Module, num_classes: int):
+        super().__init__()
+        self.model = model
+        self.num_classes = num_classes
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        out = self.model(pixel_values=x).logits
+        if out.shape[2:] != x.shape[2:]:
+            out = nn.functional.interpolate(
+                out, size=x.shape[2:], mode="bilinear", align_corners=False
+            )
+        return out
+
+
+# -----------------------------------------------------------------------------
+# TransUNet (optional: clone https://github.com/Beckschen/TransUNet)
+# Set TRANSUNET_PATH or place repo at benchmark/models/transunet_repo/
+# -----------------------------------------------------------------------------
+
+def _get_transunet(
+    num_classes: int,
+    in_channels: int = 3,
+    img_size: int = 256,
+    **kwargs: Any,
+) -> nn.Module:
+    path = os.environ.get("TRANSUNET_PATH") or str(
+        Path(__file__).resolve().parent / "transunet_repo"
+    )
+    path = Path(path)
+    if not path.is_dir():
+        raise ImportError(
+            "TransUNet not found. Clone the repo:\n"
+            "  git clone https://github.com/Beckschen/TransUNet.git benchmark/models/transunet_repo\n"
+            "Or set TRANSUNET_PATH to the repo root."
+        )
+    import sys
+    if str(path) not in sys.path:
+        sys.path.insert(0, str(path))
+    try:
+        from networks.vit_seg_modeling import VisionTransformer as TransUNetBackbone
+        from networks.vit_seg_configs import get_r50_b16_config
+    except ImportError as e:
+        raise ImportError(
+            "TransUNet repo found but import failed. Ensure you cloned "
+            "https://github.com/Beckschen/TransUNet (networks/vit_seg_modeling.py)."
+        ) from e
+
+    config = get_r50_b16_config()
+    config.n_classes = num_classes
+    config.n_skip = 3
+    config.patches.size = (16, 16)
+    net = TransUNetBackbone(
+        config,
+        img_size=img_size,
+        num_classes=num_classes,
+    )
+    return TransUNetWrapper(net, img_size)
+
+
+class TransUNetWrapper(nn.Module):
+    """TransUNet returns [N, C, H, W]; ensure spatial size matches input."""
+
+    def __init__(self, backbone: nn.Module, img_size: int):
+        super().__init__()
+        self.backbone = backbone
+        self.img_size = img_size
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        out = self.backbone(x)
+        if out.shape[2:] != x.shape[2:]:
+            out = nn.functional.interpolate(
+                out, size=x.shape[2:], mode="bilinear", align_corners=False
+            )
+        return out
+
+
+# -----------------------------------------------------------------------------
+# Swin-UNet (optional: clone https://github.com/HuCaoFighting/Swin-Unet)
+# Set SWINUNET_PATH or place at benchmark/models/swinunet_repo/
+# -----------------------------------------------------------------------------
+
+def _get_swinunet(
+    num_classes: int,
+    in_channels: int = 3,
+    img_size: int = 256,
+    **kwargs: Any,
+) -> nn.Module:
+    path = os.environ.get("SWINUNET_PATH") or str(
+        Path(__file__).resolve().parent / "swinunet_repo"
+    )
+    path = Path(path)
+    if not path.is_dir():
+        raise ImportError(
+            "Swin-UNet not found. Clone the repo:\n"
+            "  git clone https://github.com/HuCaoFighting/Swin-Unet.git benchmark/models/swinunet_repo\n"
+            "Or set SWINUNET_PATH to the repo root."
+        )
+    import sys
+    if str(path) not in sys.path:
+        sys.path.insert(0, str(path))
+    # HuCaoFighting/Swin-Unet uses SwinTransformerSys as the main class
+    SwinCls = None
+    for mod_name, cls_name in [
+        ("networks.swin_transformer_unet_skip_expand_decoder_sys", "SwinTransformerSys"),
+        ("networks.swin_transformer_unet_skip_expand_decoder_sys", "SwinUnet"),
+        ("networks.swin_unet", "SwinUnet"),
+        ("networks.swin_unet", "SwinTransformerSys"),
+    ]:
+        try:
+            mod = __import__(mod_name, fromlist=[cls_name])
+            SwinCls = getattr(mod, cls_name, None)
+            if SwinCls is not None:
+                break
+        except ImportError:
+            continue
+    if SwinCls is None:
+        raise ImportError(
+            "Swin-UNet repo found but could not import SwinTransformerSys or SwinUnet. "
+            "Check benchmark/models/swinunet_repo/networks/."
+        )
+
+    # SwinTransformerSys requires img_size divisible by patch_size(4) * window_size(7) = 28.
+    # Snap to nearest valid size (e.g. 256 → 224, 512 → 504).
+    patch_size, window_size = 4, 7
+    stride = patch_size * window_size  # 28
+    if img_size % stride != 0:
+        snapped = max(stride, round(img_size / stride) * stride)
+        print(f"  [swinunet] img_size={img_size} is not divisible by {stride}; "
+              f"snapping to {snapped}")
+        img_size = snapped
+
+    # SwinTransformerSys signature: img_size, num_classes, in_chans, ...
+    try:
+        net = SwinCls(img_size=img_size, num_classes=num_classes, in_chans=in_channels)
+    except TypeError:
+        try:
+            net = SwinCls(num_classes=num_classes, in_chans=in_channels)
+        except TypeError:
+            net = SwinCls(num_classes=num_classes)
+    return SwinUNetWrapper(net)
+
+
+class SwinUNetWrapper(nn.Module):
+    """Ensure output spatial size matches input."""
+
+    def __init__(self, backbone: nn.Module):
+        super().__init__()
+        self.backbone = backbone
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        out = self.backbone(x)
+        if out.shape[2:] != x.shape[2:]:
+            out = nn.functional.interpolate(
+                out, size=x.shape[2:], mode="bilinear", align_corners=False
+            )
+        return out
+
+
+# -----------------------------------------------------------------------------
+# UNeXt (external repo: benchmark/external_repos/unext or UNEXT_PATH)
+# -----------------------------------------------------------------------------
+
+def _get_unext(
+    num_classes: int,
+    in_channels: int = 3,
+    img_size: int = 256,
+    variant: str = "default",
+    **kwargs: Any,
+) -> nn.Module:
+    path = os.environ.get("UNEXT_PATH") or str(
+        Path(__file__).resolve().parent.parent / "external_repos" / "unext"
+    )
+    path = Path(path)
+    if not path.is_dir() or not (path / "archs.py").is_file():
+        raise ImportError(
+            "UNeXt repo not found. Clone it:\n"
+            "  git clone https://github.com/jeya-maria-jose/UNeXt-pytorch.git benchmark/external_repos/unext\n"
+            "Or set UNEXT_PATH to the repo root."
+        )
+    import sys
+    if str(path) not in sys.path:
+        sys.path.insert(0, str(path))
+    # Stub mmcv.cnn.ConvModule (imported but unused in UNext)
+    if "mmcv" not in sys.modules:
+        import types
+        mmcv = types.ModuleType("mmcv")
+        mmcv.cnn = types.ModuleType("mmcv.cnn")
+        mmcv.cnn.ConvModule = nn.Conv2d
+        sys.modules["mmcv"] = mmcv
+        sys.modules["mmcv.cnn"] = mmcv.cnn
+    try:
+        from archs import UNext, UNext_S
+    except ImportError as e:
+        raise ImportError(
+            "UNeXt repo found but import failed. Install deps: pip install timm (and optionally mmcv)."
+        ) from e
+    cls = UNext_S if (variant or "").lower() == "s" else UNext
+    net = cls(num_classes=num_classes, input_channels=in_channels, img_size=img_size)
+    return UNeXtWrapper(net)
+
+
+class UNeXtWrapper(nn.Module):
+    """UNeXt output may differ in spatial size; interpolate to input size."""
+
+    def __init__(self, backbone: nn.Module):
+        super().__init__()
+        self.backbone = backbone
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        out = self.backbone(x)
+        if out.shape[2:] != x.shape[2:]:
+            out = nn.functional.interpolate(
+                out, size=x.shape[2:], mode="bilinear", align_corners=False
+            )
+        return out
+
+
+# -----------------------------------------------------------------------------
+# UTNet (external repo: benchmark/external_repos/utnet or UTNET_PATH)
+# -----------------------------------------------------------------------------
+
+def _get_utnet(
+    num_classes: int,
+    in_channels: int = 3,
+    base_chan: int = 32,
+    **kwargs: Any,
+) -> nn.Module:
+    path = os.environ.get("UTNET_PATH") or str(
+        Path(__file__).resolve().parent.parent / "external_repos" / "utnet"
+    )
+    path = Path(path)
+    if not path.is_dir() or not (path / "model" / "utnet.py").is_file():
+        raise ImportError(
+            "UTNet repo not found. Clone it:\n"
+            "  git clone https://github.com/yhygao/UTNet.git benchmark/external_repos/utnet\n"
+            "Or set UTNET_PATH to the repo root."
+        )
+    import sys
+    if str(path) not in sys.path:
+        sys.path.insert(0, str(path))
+    try:
+        from model.utnet import UTNet
+    except ImportError as e:
+        raise ImportError("UTNet repo found but import failed. Check model/ and deps.") from e
+    net = UTNet(
+        in_chan=in_channels,
+        base_chan=base_chan,
+        num_classes=num_classes,
+        aux_loss=False,
+    )
+    return UTNetWrapper(net)
+
+
+class UTNetWrapper(nn.Module):
+    """UTNet forward returns [N, C, H, W]; ensure size matches input."""
+
+    def __init__(self, backbone: nn.Module):
+        super().__init__()
+        self.backbone = backbone
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        out = self.backbone(x)
+        if isinstance(out, tuple):
+            out = out[0]
+        if out.shape[2:] != x.shape[2:]:
+            out = nn.functional.interpolate(
+                out, size=x.shape[2:], mode="bilinear", align_corners=False
+            )
+        return out
+
+
+# -----------------------------------------------------------------------------
+# PIDNet (external repo: benchmark/external_repos/pidnet or PIDNET_PATH)
+# -----------------------------------------------------------------------------
+
+def _get_pidnet(
+    num_classes: int,
+    in_channels: int = 3,
+    variant: str = "m",
+    **kwargs: Any,
+) -> nn.Module:
+    path = os.environ.get("PIDNET_PATH") or str(
+        Path(__file__).resolve().parent.parent / "external_repos" / "pidnet"
+    )
+    path = Path(path)
+    if not path.is_dir() or not (path / "models" / "pidnet.py").is_file():
+        raise ImportError(
+            "PIDNet repo not found. Clone it:\n"
+            "  git clone https://github.com/XuJiacong/PIDNet.git benchmark/external_repos/pidnet\n"
+            "Or set PIDNET_PATH to the repo root."
+        )
+    import sys
+    # PIDNet repo uses "models" package; avoid clash with our benchmark.models
+    saved_models = sys.modules.get("models")
+    saved_path = sys.path.copy()
+    try:
+        sys.path.insert(0, str(path))
+        if "models" in sys.modules:
+            del sys.modules["models"]
+        from models.pidnet import PIDNet
+    except Exception as e:
+        raise ImportError("PIDNet repo found but import failed. Check models/ and deps.") from e
+    finally:
+        for i, p in enumerate(sys.path):
+            if p == str(path):
+                sys.path.pop(i)
+                break
+        if saved_models is not None:
+            sys.modules["models"] = saved_models
+        elif "models" in sys.modules and "pidnet" in sys.modules.get("models", {}).__name__:
+            del sys.modules["models"]
+    # variant: s (planes=32), m (planes=64), l (m=3,n=4,planes=64)
+    if (variant or "m").lower() == "s":
+        net = PIDNet(m=2, n=3, num_classes=num_classes, planes=32, ppm_planes=96, head_planes=128, augment=False)
+    elif (variant or "m").lower() == "l":
+        net = PIDNet(m=3, n=4, num_classes=num_classes, planes=64, ppm_planes=112, head_planes=256, augment=False)
+    else:
+        net = PIDNet(m=2, n=3, num_classes=num_classes, planes=64, ppm_planes=96, head_planes=128, augment=False)
+    return PIDNetWrapper(net)
+
+
+class PIDNetWrapper(nn.Module):
+    """PIDNet output is 1/8 resolution; interpolate to input size."""
+
+    def __init__(self, backbone: nn.Module):
+        super().__init__()
+        self.backbone = backbone
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        out = self.backbone(x)
+        if isinstance(out, list):
+            out = out[1] if len(out) > 1 else out[0]
+        if out.shape[2:] != x.shape[2:]:
+            out = nn.functional.interpolate(
+                out, size=x.shape[2:], mode="bilinear", align_corners=False
+            )
+        return out
+
+
+# -----------------------------------------------------------------------------
+# Factory
+# -----------------------------------------------------------------------------
+
+def get_sota_model(
+    name: str,
+    num_classes: int,
+    in_channels: int = 3,
+    encoder: str | None = None,
+    img_size: int = 256,
+    **kwargs: Any,
+) -> nn.Module | None:
+    """
+    Return a SOTA model if name is transunet, swinunet, segformer*, dpt; else None.
+    encoder: for SegFormer/DPT, use as variant (e.g. b0, hybrid, large).
+    """
+    name_lower = name.lower()
+    if name_lower == "transunet":
+        return _get_transunet(num_classes=num_classes, in_channels=in_channels, img_size=img_size, **kwargs)
+    if name_lower == "swinunet" or name_lower == "swin_unet":
+        return _get_swinunet(num_classes=num_classes, in_channels=in_channels, img_size=img_size, **kwargs)
+    if name_lower.startswith("segformer"):
+        variant = (encoder or "b0").lower().replace("mit-", "")
+        if variant not in ("b0", "b1", "b2", "b3", "b4", "b5"):
+            variant = "b0"
+        return _get_segformer(variant=variant, num_classes=num_classes, in_channels=in_channels, **kwargs)
+    if name_lower == "dpt":
+        variant = (encoder or "hybrid").lower()
+        if variant not in ("hybrid", "large"):
+            variant = "hybrid"
+        return _get_dpt(variant=variant, num_classes=num_classes, in_channels=in_channels, **kwargs)
+    if name_lower == "upernet":
+        variant = (encoder or "convnext-tiny").lower().replace(" ", "-")
+        if variant not in ("convnext-tiny", "convnext-base", "swin-tiny", "swin-base"):
+            variant = "convnext-tiny"
+        return _get_upernet(variant=variant, num_classes=num_classes, in_channels=in_channels, **kwargs)
+    if name_lower == "unext":
+        variant = (encoder or "default").lower()
+        return _get_unext(
+            num_classes=num_classes,
+            in_channels=in_channels,
+            img_size=img_size,
+            variant=variant,
+            **kwargs,
+        )
+    if name_lower == "utnet":
+        base_chan = 32
+        if encoder and str(encoder).isdigit():
+            base_chan = int(encoder)
+        return _get_utnet(
+            num_classes=num_classes,
+            in_channels=in_channels,
+            base_chan=base_chan,
+            **kwargs,
+        )
+    if name_lower == "pidnet":
+        variant = (encoder or "m").lower()
+        return _get_pidnet(
+            num_classes=num_classes,
+            in_channels=in_channels,
+            variant=variant,
+            **kwargs,
+        )
+    if name_lower == "mask2former":
+        variant = (encoder or "tiny").lower()
+        if variant not in ("tiny", "small", "base", "large"):
+            variant = "tiny"
+        from .mask2former import Mask2FormerWrapper
+        return Mask2FormerWrapper.from_pretrained(
+            variant=variant,
+            num_classes=num_classes,
+            num_queries=max(num_classes, 100),
+        )
+    if name_lower == "sam":
+        checkpoint = kwargs.pop("checkpoint", kwargs.pop("sam_checkpoint", ""))
+        model_type = (encoder or "vit_h").lower()
+        from .sam import SAMWrapper
+        return SAMWrapper.from_pretrained(
+            model_type=model_type,
+            checkpoint=checkpoint,
+            num_classes=num_classes,
+            mode=kwargs.pop("mode", "oracle_point"),
+        )
+    if name_lower == "samhq" or name_lower == "sam_hq":
+        checkpoint = kwargs.pop("checkpoint", kwargs.pop("sam_checkpoint", ""))
+        model_type = (encoder or "vit_h").lower()
+        from .sam import SAMHQWrapper
+        return SAMHQWrapper.from_pretrained(
+            model_type=model_type,
+            checkpoint=checkpoint,
+            num_classes=num_classes,
+            mode=kwargs.pop("mode", "oracle_point"),
+        )
+    if name_lower == "efficientsam" or name_lower == "efficient_sam":
+        variant = (encoder or "vits").lower()
+        checkpoint = kwargs.pop("checkpoint", kwargs.pop("sam_checkpoint", ""))
+        from .sam import EfficientSAMWrapper
+        return EfficientSAMWrapper.from_pretrained(
+            variant=variant,
+            checkpoint=checkpoint,
+            num_classes=num_classes,
+            mode=kwargs.pop("mode", "oracle_point"),
+        )
+    if name_lower == "vmunet" or name_lower == "vm_unet":
+        return _get_vmunet(num_classes=num_classes, in_channels=in_channels, img_size=img_size, **kwargs)
+    if name_lower == "daeformer" or name_lower == "dae_former":
+        return _get_daeformer(num_classes=num_classes, in_channels=in_channels, img_size=img_size, **kwargs)
+    return None
+
+
+# -----------------------------------------------------------------------------
+# VM-UNet (clone: https://github.com/JCruan519/VM-UNet)
+# Set VMUNET_PATH or place repo at benchmark/external_repos/vmunet/
+# Requires: pip install mamba-ssm causal-conv1d
+# -----------------------------------------------------------------------------
+
+def _get_vmunet(
+    num_classes: int,
+    in_channels: int = 3,
+    img_size: int = 256,
+    **kwargs: Any,
+) -> nn.Module:
+    import sys
+    path = os.environ.get("VMUNET_PATH") or str(
+        Path(__file__).resolve().parent.parent / "external_repos" / "vmunet"
+    )
+    path = Path(path)
+    if not path.is_dir():
+        raise ImportError(
+            "VM-UNet not found. Clone the repo:\n"
+            "  git clone https://github.com/JCruan519/VM-UNet benchmark/external_repos/vmunet\n"
+            "Then install deps: pip install mamba-ssm causal-conv1d\n"
+            "Or set VMUNET_PATH to the repo root."
+        )
+    # Pre-check: mamba_ssm.ops.selective_scan_interface must be importable
+    # mamba-ssm ≥2.x has a circular import via transformers; vmamba.py silently
+    # swallows the ImportError (bare except), leaving selective_scan_fn undefined.
+    try:
+        import mamba_ssm.ops.selective_scan_interface as _ssi  # noqa: F401
+        _ = getattr(_ssi, "selective_scan_fn", None)
+        if _ is None:
+            raise ImportError("selective_scan_fn not found in mamba_ssm installation")
+    except Exception as _e:
+        raise ImportError(
+            "VM-UNet requires mamba-ssm with a working selective_scan_fn. "
+            "mamba-ssm ≥2.x may have a circular import via transformers. "
+            "Try: pip install 'mamba-ssm<2' causal-conv1d, or fix your transformers install."
+        ) from _e
+
+    # Insert models/ subdir to avoid colliding with benchmark's own 'models' package
+    models_subdir = str(path / "models")
+    if models_subdir not in sys.path:
+        sys.path.insert(0, models_subdir)
+    try:
+        from vmunet.vmunet import VMUNet
+    except (ImportError, NameError) as e:
+        raise ImportError(
+            "VM-UNet repo found but import failed. "
+            "Ensure mamba-ssm and causal-conv1d are installed:\n"
+            "  pip install mamba-ssm causal-conv1d"
+        ) from e
+
+    net = VMUNet(
+        input_channels=in_channels,
+        num_classes=num_classes,
+        depths=[2, 2, 9, 2],
+        depths_decoder=[2, 9, 2, 2],
+        drop_path_rate=0.2,
+    )
+
+    class _VMUNetWrapper(nn.Module):
+        def __init__(self, backbone):
+            super().__init__()
+            self.backbone = backbone
+
+        def forward(self, x):
+            out = self.backbone(x)
+            if out.shape[2:] != x.shape[2:]:
+                out = nn.functional.interpolate(
+                    out, size=x.shape[2:], mode="bilinear", align_corners=False
+                )
+            return out
+
+    return _VMUNetWrapper(net)
+
+
+# -----------------------------------------------------------------------------
+# DAEFormer (clone: https://github.com/xmindflow/DAEFormer)
+# Set DAEFORMER_PATH or place repo at benchmark/external_repos/daeformer/
+# -----------------------------------------------------------------------------
+
+def _get_daeformer(
+    num_classes: int,
+    in_channels: int = 3,
+    img_size: int = 256,
+    **kwargs: Any,
+) -> nn.Module:
+    import sys
+    path = os.environ.get("DAEFORMER_PATH") or str(
+        Path(__file__).resolve().parent.parent / "external_repos" / "daeformer"
+    )
+    path = Path(path)
+    if not path.is_dir():
+        raise ImportError(
+            "DAEFormer not found. Clone the repo:\n"
+            "  git clone https://github.com/xmindflow/DAEFormer benchmark/external_repos/daeformer\n"
+            "Or set DAEFORMER_PATH to the repo root."
+        )
+    if str(path) not in sys.path:
+        sys.path.insert(0, str(path))
+    try:
+        from networks.DAEFormer import DAEFormer
+    except ImportError as e:
+        raise ImportError(
+            "DAEFormer repo found but import failed. "
+            "Check benchmark/external_repos/daeformer/networks/DAEFormer.py."
+        ) from e
+
+    try:
+        net = DAEFormer(num_classes=num_classes, img_size=img_size)
+    except TypeError:
+        net = DAEFormer(num_classes=num_classes)
+
+    class _DAEFormerWrapper(nn.Module):
+        def __init__(self, backbone):
+            super().__init__()
+            self.backbone = backbone
+
+        def forward(self, x):
+            out = self.backbone(x)
+            if isinstance(out, (list, tuple)):
+                out = out[0]
+            if out.shape[2:] != x.shape[2:]:
+                out = nn.functional.interpolate(
+                    out, size=x.shape[2:], mode="bilinear", align_corners=False
+                )
+            return out
+
+    return _DAEFormerWrapper(net)

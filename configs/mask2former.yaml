@@ -1,0 +1,22 @@
+# Mask2Former (CVPR 2022) - fine-tunable via HF transformers
+# pip install 'transformers>=4.34'
+# Run training:
+#   python run.py --config configs/mask2former.yaml --dataset-dir ../radgenome_views_hf
+# Evaluate checkpoint:
+#   python evaluate.py --config configs/mask2former.yaml \
+#       --checkpoint runs/mask2former/checkpoint_best.pt \
+#       --dataset-dir ../radgenome_views_hf --output-dir runs/mask2former
+
+model:
+  name: mask2former
+  encoder: tiny         # tiny | small | base | large  (Swin backbone)
+
+train:
+  batch_size: 16
+  epochs: 10
+  lr: 1e-4            # lower LR for transformer fine-tuning
+  image_size: [256, 256]
+  view_type: null
+  max_train: null
+  max_val: null
+  num_workers: 8

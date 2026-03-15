@@ -1,0 +1,4 @@
+# TopFormer (CVPR 2022) - external: https://github.com/hustvl/TopFormer
+external: true
+model:
+  name: topformer

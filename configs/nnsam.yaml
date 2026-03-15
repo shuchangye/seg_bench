@@ -1,0 +1,4 @@
+# nnSAM (2024) - external: https://github.com/Kent0n-Li/nnSAM_v0
+external: true
+model:
+  name: nnsam
