@@ -1,4 +1,22 @@
-# OneFormer (CVPR 2023) - external: https://github.com/SHI-Labs/OneFormer
-external: true
+# OneFormer (CVPR 2023) – universal segmentation via HF transformers
+# pip install 'transformers>=4.33'
+# Run:
+#   python run.py --config configs/oneformer.yaml --dataset-dir ../radgenome_views_hf
+
+seed: 42
+
 model:
   name: oneformer
+  encoder: swin_tiny      # swin_tiny (default) | swin_large | dinat_large
+
+train:
+  batch_size: 16           # transformer; reduce to 2 if OOM
+  max_steps: 160000
+  log_interval: 100
+  val_interval: 1000
+  lr: 1.0e-4
+  image_size: [256, 256]
+  view_type: null
+  max_train: null
+  max_val: null
+  num_workers: 4

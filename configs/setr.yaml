@@ -1,4 +1,24 @@
-# SETR (CVPR 2021) - external: https://github.com/rawmean/SETR
-external: true
+# SETR – SEgmentation TRansformer (CVPR 2021)
+# ViT encoder (ViT-L/16 default) + PUP progressive-upsampling decode head
+# pip install transformers
+# Run:
+#   python run.py --config configs/setr.yaml --dataset-dir ../radgenome_views_hf
+
+seed: 42
+
 model:
   name: setr
+  encoder: pup            # pup (default) | naive
+  backbone_size: large    # large (ViT-L/16) | base (ViT-B/16)
+
+train:
+  batch_size: 16           # ViT is memory-heavy; reduce if OOM
+  max_steps: 160000
+  log_interval: 100
+  val_interval: 1000
+  lr: 1.0e-4
+  image_size: [256, 256]
+  view_type: null
+  max_train: null
+  max_val: null
+  num_workers: 4

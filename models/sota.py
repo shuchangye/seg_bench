@@ -592,6 +592,15 @@ def get_sota_model(
         return _get_vmunet(num_classes=num_classes, in_channels=in_channels, img_size=img_size, **kwargs)
     if name_lower == "daeformer" or name_lower == "dae_former":
         return _get_daeformer(num_classes=num_classes, in_channels=in_channels, img_size=img_size, **kwargs)
+    if name_lower == "setr":
+        variant = (encoder or "pup").lower()
+        return _get_setr(variant=variant, num_classes=num_classes, in_channels=in_channels, img_size=img_size, **kwargs)
+    if name_lower == "nnunet":
+        variant = (encoder or "plain").lower()
+        return _get_nnunet(variant=variant, num_classes=num_classes, in_channels=in_channels, img_size=img_size, **kwargs)
+    if name_lower == "oneformer":
+        variant = (encoder or "swin_tiny").lower()
+        return _get_oneformer(variant=variant, num_classes=num_classes, **kwargs)
     return None
 
 
@@ -724,3 +733,265 @@ def _get_daeformer(
             return out
 
     return _DAEFormerWrapper(net)
+
+
+# -----------------------------------------------------------------------------
+# SETR – Segmentation TRansformer (CVPR 2021)
+# Uses HF ViT backbone + PUP (Progressive UPsampling) decode head.
+# pip install transformers
+# encoder: "pup" (default) | "naive"
+# backbone_size: "large" (ViT-L/16, default) | "base" (ViT-B/16)
+# -----------------------------------------------------------------------------
+
+def _get_setr(
+    variant: str = "pup",
+    num_classes: int = 210,
+    in_channels: int = 3,
+    img_size: int = 256,
+    backbone_size: str = "large",
+    **kwargs: Any,
+) -> nn.Module:
+    try:
+        from transformers import ViTModel
+    except ImportError:
+        raise ImportError("SETR requires: pip install transformers")
+
+    backbone_key = (backbone_size or "large").lower()
+    if backbone_key == "base":
+        model_id = "google/vit-base-patch16-224-in21k"
+    else:
+        model_id = "google/vit-large-patch16-224-in21k"
+
+    vit = ViTModel.from_pretrained(model_id)
+    return SETRWrapper(vit, num_classes=num_classes, img_size=img_size, variant=variant)
+
+
+class SETRWrapper(nn.Module):
+    """
+    SETR: ViT encoder + PUP or Naive decoder.
+    Input: [N, 3, H, W].  Output: [N, C, H, W] logits.
+    ViT patch size is 16; at img_size=256 → 16×16 feature map.
+    PUP decoder applies 4×(Conv→BN→ReLU→2×Upsample) to reach img_size.
+    """
+
+    def __init__(
+        self,
+        vit: nn.Module,
+        num_classes: int,
+        img_size: int = 256,
+        variant: str = "pup",
+    ) -> None:
+        super().__init__()
+        self.vit = vit
+        self.num_classes = num_classes
+        self.img_size = img_size
+        self.patch_size = vit.config.patch_size      # 16
+        hidden_size = vit.config.hidden_size          # 768 (Base) or 1024 (Large)
+
+        if variant == "naive":
+            # Direct 1×1 projection followed by bilinear upsample in forward()
+            self.head = nn.Conv2d(hidden_size, num_classes, 1)
+        else:
+            # PUP: 4 stages of Conv→BN→ReLU→2× upsample (as in SETR paper)
+            mid = 256
+            layers: list[nn.Module] = []
+            in_ch = hidden_size
+            for _ in range(4):
+                layers += [
+                    nn.Conv2d(in_ch, mid, 3, padding=1),
+                    nn.BatchNorm2d(mid),
+                    nn.ReLU(inplace=True),
+                    nn.Upsample(scale_factor=2, mode="bilinear", align_corners=False),
+                ]
+                in_ch = mid
+            layers.append(nn.Conv2d(mid, num_classes, 1))
+            self.head = nn.Sequential(*layers)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        N, _, H, W = x.shape
+        # Resize to img_size for consistent patch grid
+        if H != self.img_size or W != self.img_size:
+            x_in = torch.nn.functional.interpolate(
+                x, size=(self.img_size, self.img_size),
+                mode="bilinear", align_corners=False,
+            )
+        else:
+            x_in = x
+
+        seq = self.vit(pixel_values=x_in).last_hidden_state  # [N, 1+P, D]
+        seq = seq[:, 1:]  # drop CLS token → [N, P, D]
+
+        fh = fw = self.img_size // self.patch_size
+        feat = seq.permute(0, 2, 1).reshape(N, -1, fh, fw)  # [N, D, fh, fw]
+
+        out = self.head(feat)
+        if out.shape[2:] != (H, W):
+            out = torch.nn.functional.interpolate(
+                out, size=(H, W), mode="bilinear", align_corners=False
+            )
+        return out
+
+
+# -----------------------------------------------------------------------------
+# nnUNet architecture (nnUNetv2) – PlainConvUNet / ResidualEncoderUNet
+# pip install nnunetv2
+# encoder: "plain" (default) | "residual"
+# -----------------------------------------------------------------------------
+
+def _get_nnunet(
+    variant: str = "plain",
+    num_classes: int = 210,
+    in_channels: int = 3,
+    img_size: int = 256,
+    **kwargs: Any,
+) -> nn.Module:
+    try:
+        from nnunetv2.architecture.unet import PlainConvUNet, ResidualEncoderUNet
+    except ImportError:
+        raise ImportError(
+            "nnUNet architecture requires: pip install nnunetv2\n"
+            "  (installs PlainConvUNet / ResidualEncoderUNet — no nnUNet pipeline needed)"
+        )
+
+    UNetCls = ResidualEncoderUNet if (variant or "plain").lower() == "residual" else PlainConvUNet
+
+    n_stages = 6
+    features = [32, 64, 128, 256, 320, 320]
+
+    try:
+        net = UNetCls(
+            input_channels=in_channels,
+            n_stages=n_stages,
+            features_per_stage=features,
+            conv_op=nn.Conv2d,
+            kernel_sizes=[[3, 3]] * n_stages,
+            strides=[[1, 1]] + [[2, 2]] * (n_stages - 1),
+            n_conv_per_stage=[2] * n_stages,
+            num_classes=num_classes,
+            n_conv_per_stage_decoder=[2] * (n_stages - 1),
+            conv_bias=True,
+            norm_op=nn.InstanceNorm2d,
+            norm_op_kwargs={"eps": 1e-5, "affine": True},
+            dropout_op=None,
+            dropout_op_kwargs=None,
+            nonlin=nn.LeakyReLU,
+            nonlin_kwargs={"inplace": True},
+            deep_supervision=False,
+        )
+    except TypeError:
+        # Fallback for older nnunetv2 API
+        net = UNetCls(
+            input_channels=in_channels,
+            n_stages=n_stages,
+            features_per_stage=features,
+            conv_op=nn.Conv2d,
+            kernel_sizes=[[3, 3]] * n_stages,
+            strides=[[1, 1]] + [[2, 2]] * (n_stages - 1),
+            n_conv_per_stage=[2] * n_stages,
+            num_classes=num_classes,
+            n_conv_per_stage_decoder=[2] * (n_stages - 1),
+            deep_supervision=False,
+        )
+    return NNUNetWrapper(net)
+
+
+class NNUNetWrapper(nn.Module):
+    """nnUNet PlainConvUNet / ResidualEncoderUNet wrapper; returns [N, C, H, W] logits."""
+
+    def __init__(self, backbone: nn.Module) -> None:
+        super().__init__()
+        self.backbone = backbone
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        out = self.backbone(x)
+        if isinstance(out, (list, tuple)):
+            out = out[0]  # deep_supervision=False but guard anyway
+        if out.shape[2:] != x.shape[2:]:
+            out = torch.nn.functional.interpolate(
+                out, size=x.shape[2:], mode="bilinear", align_corners=False
+            )
+        return out
+
+
+# -----------------------------------------------------------------------------
+# OneFormer (CVPR 2023) – HF transformers
+# pip install 'transformers>=4.33'
+# encoder: "swin_tiny" (default) | "swin_large" | "dinat_large"
+# -----------------------------------------------------------------------------
+
+_ONEFORMER_HF_IDS: dict[str, str] = {
+    "swin_tiny":   "shi-labs/oneformer_ade20k_swin_tiny",
+    "swin_large":  "shi-labs/oneformer_ade20k_swin_large",
+    "dinat_large": "shi-labs/oneformer_coco_dinat_large",
+}
+
+
+def _get_oneformer(
+    variant: str = "swin_tiny",
+    num_classes: int = 210,
+    **kwargs: Any,
+) -> nn.Module:
+    try:
+        from transformers import (
+            OneFormerForUniversalSegmentation,
+            OneFormerProcessor,
+        )
+    except ImportError:
+        raise ImportError("OneFormer requires: pip install 'transformers>=4.33'")
+
+    model_id = _ONEFORMER_HF_IDS.get(variant or "swin_tiny", _ONEFORMER_HF_IDS["swin_tiny"])
+
+    model = OneFormerForUniversalSegmentation.from_pretrained(
+        model_id,
+        num_labels=num_classes,
+        ignore_mismatched_sizes=True,
+    )
+    processor = OneFormerProcessor.from_pretrained(model_id)
+    return OneFormerWrapper(model, processor, num_classes)
+
+
+class OneFormerWrapper(nn.Module):
+    """
+    OneFormer wrapper: fine-tunable, returns [N, C, H, W] logits.
+    Task token for 'semantic segmentation' is pre-computed and cached.
+    """
+
+    def __init__(
+        self,
+        hf_model: nn.Module,
+        processor: Any,
+        num_classes: int,
+    ) -> None:
+        super().__init__()
+        self.hf_model = hf_model
+        self.num_classes = num_classes
+
+        # Pre-tokenize "the task is semantic segmentation" once
+        seq_len = getattr(processor, "task_seq_length", 77)
+        task_tokens = processor.tokenizer(
+            ["the task is semantic segmentation"],
+            padding="max_length",
+            max_length=seq_len,
+            truncation=True,
+            return_tensors="pt",
+        ).input_ids  # [1, seq_len]
+        self.register_buffer("_task_tokens", task_tokens)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        N, _, H, W = x.shape
+        task_inputs = self._task_tokens.expand(N, -1)  # [N, seq_len]
+
+        outputs = self.hf_model(pixel_values=x, task_inputs=task_inputs)
+
+        masks_logits = outputs.masks_queries_logits   # [N, Q, h, w]
+        class_logits = outputs.class_queries_logits   # [N, Q, C+1]
+
+        masks_up = torch.nn.functional.interpolate(
+            masks_logits, size=(H, W), mode="bilinear", align_corners=False
+        )
+
+        class_probs = torch.softmax(class_logits[..., :-1], dim=-1)  # [N, Q, C]
+        masks_flat = masks_up.flatten(2)                # [N, Q, HW]
+        class_probs_t = class_probs.permute(0, 2, 1)   # [N, C, Q]
+        out = torch.bmm(class_probs_t, masks_flat)      # [N, C, HW]
+        return out.view(N, self.num_classes, H, W)

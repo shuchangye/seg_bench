@@ -105,4 +105,7 @@ def list_models() -> list[str]:
         "efficientsam",
         "vmunet",
         "daeformer",
+        "setr",
+        "nnunet",
+        "oneformer",
     ]

@@ -131,11 +131,6 @@ def step_pip(benchmark_dir: Path, minimal: bool) -> None:
     else:
         print(f"  [warn] requirements file not found at {req}; skipping")
 
-    # VM-UNet optional deps (requires matching CUDA toolkit; non-fatal if build fails)
-    print("  Installing mamba-ssm + causal-conv1d (VM-UNet deps; may fail on CUDA mismatch) …")
-    ok = run_pip("mamba-ssm", "causal-conv1d")
-    if not ok:
-        print("  [warn] mamba-ssm/causal-conv1d build failed — VM-UNet will be skipped at runtime.")
 
 
 def step_sam_package() -> None:

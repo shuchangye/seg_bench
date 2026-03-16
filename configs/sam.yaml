@@ -17,4 +17,4 @@ train:
   image_size: [512, 512]
   view_type: null
   max_val: 200
-  num_workers: 0
+  num_workers: 4

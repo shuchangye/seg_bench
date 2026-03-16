@@ -5,10 +5,12 @@ model:
   encoder: null
 train:
   batch_size: 16
-  epochs: 10
+  max_steps: 160000
+  log_interval: 100
+  val_interval: 1000
   lr: 1.0e-4
   image_size: [224, 224]   # must be divisible by patch_size(4)*window_size(7)=28
   view_type: null
   max_train: null
   max_val: null
-  num_workers: 8
+  num_workers: 4

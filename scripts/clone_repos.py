@@ -24,18 +24,27 @@ BENCHMARK_EXTERNAL_REPOS = [
     ("vmunet",       "https://github.com/JCruan519/VM-UNet.git"),
     ("daeformer",    "https://github.com/xmindflow/DAEFormer.git"),
     ("efficientsam", "https://github.com/yformer/EfficientSAM.git"),
+    # nnUNet / SETR / OneFormer: integrated via pip packages (nnunetv2, transformers).
+    # Repos are cloned here for reference / paper assets only; run.py uses pip imports.
+    ("nnunet",    "https://github.com/MIC-DKFZ/nnUNet.git"),
+    ("setr",      "https://github.com/fudan-zvg/SETR.git"),
+    ("oneformer", "https://github.com/SHI-Labs/OneFormer.git"),
 ]
+
+# Pip packages required for the newly-integrated models
+PIP_PACKAGES: dict[str, str] = {
+    "nnunet":    "nnunetv2",
+    "setr":      "transformers",   # already likely installed; ensures >=4.33
+    "oneformer": "transformers>=4.33",
+}
 
 # External SOTA models (configs with external: true); clone to external_repos/<name>/
 # UNeXt, UTNet, PIDNet are cloned above (BENCHMARK_EXTERNAL_REPOS) and integrated in run.py
 EXTERNAL_REPOS = [
-    ("setr", "https://github.com/rawmean/SETR"),
     ("segmenter", "https://github.com/rstrudel/segmenter"),
     ("mask2former", "https://github.com/facebookresearch/Mask2Former"),
     ("maskformer", "https://github.com/facebookresearch/MaskFormer"),
     ("knet", "https://github.com/ZwwWayne/K-Net"),
-    ("nnunet", "https://github.com/MIC-DKFZ/nnUNet"),
-    ("oneformer", "https://github.com/SHI-Labs/OneFormer"),
     ("sam", "https://github.com/facebookresearch/segment-anything"),
     ("sam2", "https://github.com/facebookresearch/sam2"),
     ("mednext", "https://github.com/MIC-DKFZ/mednext"),
@@ -90,6 +99,11 @@ def main() -> int:
         action="store_true",
         help="Run pip install -r requirements.txt in TransUNet and Swin-UNet after cloning.",
     )
+    ap.add_argument(
+        "--install-packages",
+        action="store_true",
+        help="pip install nnunetv2 and ensure transformers>=4.33 (for nnUNet/SETR/OneFormer).",
+    )
     args = ap.parse_args()
 
     benchmark_dir = find_benchmark_dir()
@@ -115,6 +129,12 @@ def main() -> int:
         if not clone_if_missing(dest, url, name):
             pass
 
+    if args.install_packages:
+        print("\nInstalling pip packages for nnUNet / SETR / OneFormer...")
+        for name, pkg in PIP_PACKAGES.items():
+            print(f"  [pip] install {pkg}  (for {name})")
+            run([sys.executable, "-m", "pip", "install", pkg])
+
     if args.all:
         print("\nCloning remaining external SOTA repos (for manual run)...")
         for name, url in EXTERNAL_REPOS:
@@ -123,7 +143,9 @@ def main() -> int:
                 # Non-fatal: some URLs may be private or renamed
                 pass
 
-    print("\nDone. In-benchmark models (TransUNet, Swin-UNet, UNeXt, UTNet, PIDNet) are ready to run.")
+    print("\nDone. In-benchmark models (TransUNet, Swin-UNet, UNeXt, UTNet, PIDNet, nnUNet, SETR, OneFormer) are ready to run.")
+    if args.install_packages:
+        print("nnUNet/SETR/OneFormer pip packages installed.")
     if args.all:
         print("External repos are in benchmark/external_repos/; run each from its folder.")
     return 0

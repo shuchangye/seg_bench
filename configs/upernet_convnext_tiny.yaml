@@ -4,11 +4,13 @@ model:
   name: upernet
   encoder: convnext-tiny   # convnext-tiny, convnext-base, swin-tiny, swin-base
 train:
-  batch_size: 4
-  epochs: 10
-  lr: 6.0e-5
+  batch_size: 16
+  max_steps: 160000
+  log_interval: 100
+  val_interval: 1000
+  lr: 1.0e-4
   image_size: [256, 256]
   view_type: null
   max_train: null
   max_val: null
-  num_workers: 0
+  num_workers: 4

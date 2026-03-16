@@ -9,14 +9,16 @@
 
 model:
   name: mask2former
-  encoder: tiny         # tiny | small | base | large  (Swin backbone)
+  encoder: base         # tiny | small | base | large  (Swin backbone)
 
 train:
   batch_size: 16
-  epochs: 10
-  lr: 1e-4            # lower LR for transformer fine-tuning
+  max_steps: 160000
+  log_interval: 100
+  val_interval: 1000
+  lr: 1.0e-4          # lower LR for transformer fine-tuning
   image_size: [256, 256]
   view_type: null
   max_train: null
   max_val: null
-  num_workers: 8
+  num_workers: 4

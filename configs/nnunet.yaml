@@ -1,4 +1,22 @@
-# nnUNet (Nature Methods 2021) - external: https://github.com/MIC-DKFZ/nnUNet
-external: true
+# nnUNet PlainConvUNet architecture (Nature Methods 2021)
+# pip install nnunetv2   ← installs only the architecture, no nnUNet pipeline needed
+# Run:
+#   python run.py --config configs/nnunet.yaml --dataset-dir ../radgenome_views_hf
+
+seed: 42
+
 model:
   name: nnunet
+  encoder: plain          # plain (PlainConvUNet, default) | residual (ResidualEncoderUNet)
+
+train:
+  batch_size: 16
+  max_steps: 160000
+  log_interval: 100
+  val_interval: 1000
+  lr: 1.0e-3
+  image_size: [256, 256]
+  view_type: null
+  max_train: null
+  max_val: null
+  num_workers: 4
