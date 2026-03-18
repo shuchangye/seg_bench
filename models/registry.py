@@ -108,4 +108,7 @@ def list_models() -> list[str]:
         "setr",
         "nnunet",
         "oneformer",
+        "segmenter",
+        "topformer",
+        "seaformer",
     ]

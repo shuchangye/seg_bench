@@ -242,6 +242,23 @@ def step_clone_repos(benchmark_dir: Path) -> None:
         print("  [info] TransUNet requirements.txt skipped (pins old torch; your install is fine)")
 
 
+def step_extra_model_packages() -> None:
+    """Install packages required by models that aren't in requirements.txt."""
+    print("\n[extra] Installing extra model packages …")
+    extra = {
+        "dynamic_network_architectures": "nnunetv2",  # nnunetv2 installs this dep
+        "transformers": "transformers>=4.33",
+    }
+    for import_name, pip_spec in extra.items():
+        try:
+            __import__(import_name)
+            print(f"  [skip] {import_name} already installed")
+        except ImportError:
+            ok = run_pip(pip_spec)
+            if not ok:
+                print(f"  [warn] Failed to install {pip_spec} — dependent models will be skipped at runtime.")
+
+
 def step_download_dataset(benchmark_dir: Path) -> None:
     print("\nDownloading RadGenome-ChestCT dataset from HuggingFace …")
     dataset_dir = benchmark_dir.parent / "radgenome_views_hf"
@@ -339,6 +356,7 @@ Examples:
     print(f"Benchmark directory: {benchmark_dir}")
 
     step_pip(benchmark_dir, minimal=args.minimal)
+    step_extra_model_packages()
 
     if not args.no_sam:
         step_sam_package()

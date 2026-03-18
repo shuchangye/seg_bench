@@ -29,6 +29,11 @@ BENCHMARK_EXTERNAL_REPOS = [
     ("nnunet",    "https://github.com/MIC-DKFZ/nnUNet.git"),
     ("setr",      "https://github.com/fudan-zvg/SETR.git"),
     ("oneformer", "https://github.com/SHI-Labs/OneFormer.git"),
+    # Segmenter / TopFormer / SeaFormer: integrated via standalone timm-based wrappers.
+    # Repos cloned here for reference only; run.py uses the wrappers directly.
+    ("segmenter", "https://github.com/rstrudel/segmenter.git"),
+    ("topformer", "https://github.com/hustvl/TopFormer.git"),
+    ("seaformer", "https://github.com/fudan-zvg/SeaFormer.git"),
 ]
 
 # Pip packages required for the newly-integrated models
@@ -41,15 +46,12 @@ PIP_PACKAGES: dict[str, str] = {
 # External SOTA models (configs with external: true); clone to external_repos/<name>/
 # UNeXt, UTNet, PIDNet are cloned above (BENCHMARK_EXTERNAL_REPOS) and integrated in run.py
 EXTERNAL_REPOS = [
-    ("segmenter", "https://github.com/rstrudel/segmenter"),
     ("mask2former", "https://github.com/facebookresearch/Mask2Former"),
     ("maskformer", "https://github.com/facebookresearch/MaskFormer"),
     ("knet", "https://github.com/ZwwWayne/K-Net"),
     ("sam", "https://github.com/facebookresearch/segment-anything"),
     ("sam2", "https://github.com/facebookresearch/sam2"),
     ("mednext", "https://github.com/MIC-DKFZ/mednext"),
-    ("topformer", "https://github.com/hustvl/TopFormer"),
-    ("seaformer", "https://github.com/fudan-zvg/SeaFormer"),
     ("twins", "https://github.com/LvanAI/Twins"),
     ("lawin", "https://github.com/mikehaku/lawin_train_master"),
     ("hrnet_ocr", "https://github.com/HRNet/HRNet-Semantic-Segmentation"),

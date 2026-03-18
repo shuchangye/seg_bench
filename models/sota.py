@@ -10,6 +10,7 @@ from typing import Any
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 # -----------------------------------------------------------------------------
 # SegFormer (Hugging Face) - pip install transformers
@@ -601,6 +602,15 @@ def get_sota_model(
     if name_lower == "oneformer":
         variant = (encoder or "swin_tiny").lower()
         return _get_oneformer(variant=variant, num_classes=num_classes, **kwargs)
+    if name_lower == "segmenter":
+        variant = (encoder or "small").lower()
+        return _get_segmenter(variant=variant, num_classes=num_classes, in_channels=in_channels, img_size=img_size, **kwargs)
+    if name_lower == "topformer":
+        variant = (encoder or "tiny").lower()
+        return _get_topformer(variant=variant, num_classes=num_classes, in_channels=in_channels, img_size=img_size, **kwargs)
+    if name_lower == "seaformer":
+        variant = (encoder or "tiny").lower()
+        return _get_seaformer(variant=variant, num_classes=num_classes, in_channels=in_channels, img_size=img_size, **kwargs)
     return None
 
 
@@ -846,11 +856,11 @@ def _get_nnunet(
     **kwargs: Any,
 ) -> nn.Module:
     try:
-        from nnunetv2.architecture.unet import PlainConvUNet, ResidualEncoderUNet
+        from dynamic_network_architectures.architectures.unet import PlainConvUNet, ResidualEncoderUNet
     except ImportError:
         raise ImportError(
             "nnUNet architecture requires: pip install nnunetv2\n"
-            "  (installs PlainConvUNet / ResidualEncoderUNet — no nnUNet pipeline needed)"
+            "  (installs dynamic-network-architectures with PlainConvUNet / ResidualEncoderUNet)"
         )
 
     UNetCls = ResidualEncoderUNet if (variant or "plain").lower() == "residual" else PlainConvUNet
@@ -995,3 +1005,305 @@ class OneFormerWrapper(nn.Module):
         class_probs_t = class_probs.permute(0, 2, 1)   # [N, C, Q]
         out = torch.bmm(class_probs_t, masks_flat)      # [N, C, HW]
         return out.view(N, self.num_classes, H, W)
+
+
+# =============================================================================
+# Segmenter (ICCV 2021) – ViT backbone + linear decode head (Seg-Lin)
+# Strudel et al., "Segmenter: Transformer for Semantic Segmentation"
+# pip install timm
+# encoder: "tiny" | "small" (default) | "base" | "large"
+# =============================================================================
+
+class SegmenterWrapper(nn.Module):
+    """ViT backbone + linear decode head."""
+
+    def __init__(self, backbone: nn.Module, num_classes: int, patch_size: int = 16):
+        super().__init__()
+        self.backbone = backbone
+        self.patch_size = patch_size
+        self.head = nn.Linear(backbone.embed_dim, num_classes)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        B, C, H, W = x.shape
+        features = self.backbone.forward_features(x)        # [B, 1+N, D]
+        patch_tokens = features[:, 1:]                      # drop CLS token → [B, N, D]
+        h_p = H // self.patch_size
+        w_p = W // self.patch_size
+        logits = self.head(patch_tokens)                    # [B, N, num_classes]
+        logits = logits.reshape(B, h_p, w_p, -1).permute(0, 3, 1, 2)
+        return F.interpolate(logits, size=(H, W), mode="bilinear", align_corners=False)
+
+
+def _get_segmenter(
+    variant: str = "small",
+    num_classes: int = 210,
+    in_channels: int = 3,
+    img_size: int = 256,
+    **kwargs: Any,
+) -> nn.Module:
+    try:
+        import timm
+    except ImportError:
+        raise ImportError("Segmenter requires: pip install timm")
+    _model_ids = {
+        "tiny":  "vit_tiny_patch16_224",
+        "small": "vit_small_patch16_224",
+        "base":  "vit_base_patch16_224",
+        "large": "vit_large_patch16_224",
+    }
+    model_id = _model_ids.get((variant or "small").lower(), "vit_small_patch16_224")
+    backbone = timm.create_model(
+        model_id, pretrained=False, num_classes=0, global_pool="",
+        in_chans=in_channels, img_size=img_size,
+    )
+    return SegmenterWrapper(backbone, num_classes=num_classes, patch_size=16)
+
+
+# =============================================================================
+# TopFormer (CVPR 2022) – Token Pyramid Transformer
+# Zhang et al., "TopFormer: Token Pyramid Transformer for Mobile Semantic Segmentation"
+# standalone (no mmcv); uses timm MobileNetV2 backbone
+# encoder: "tiny" (default) | "small" | "base"
+# =============================================================================
+
+class _TransformerBlock(nn.Module):
+    """Single pre-norm transformer block (MHSA + FFN)."""
+
+    def __init__(self, dim: int, heads: int, mlp_ratio: float = 4.0):
+        super().__init__()
+        self.norm1 = nn.LayerNorm(dim)
+        self.attn  = nn.MultiheadAttention(dim, heads, batch_first=True)
+        self.norm2 = nn.LayerNorm(dim)
+        hidden = int(dim * mlp_ratio)
+        self.ffn = nn.Sequential(
+            nn.Linear(dim, hidden), nn.GELU(), nn.Linear(hidden, dim)
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        h = self.norm1(x)
+        x = x + self.attn(h, h, h, need_weights=False)[0]
+        x = x + self.ffn(self.norm2(x))
+        return x
+
+
+class _ContextInjection(nn.Module):
+    """Add spatially-upsampled context tokens to a feature map."""
+
+    def __init__(self, ctx_dim: int, feat_dim: int):
+        super().__init__()
+        self.proj = nn.Sequential(
+            nn.Conv2d(ctx_dim, feat_dim, 1, bias=False),
+            nn.BatchNorm2d(feat_dim),
+            nn.ReLU(inplace=True),
+        )
+
+    def forward(self, feat: torch.Tensor, ctx: torch.Tensor) -> torch.Tensor:
+        # ctx: [B, C_ctx, P, P]  feat: [B, C_feat, H, W]
+        ctx_up = F.interpolate(ctx, size=feat.shape[-2:], mode="bilinear", align_corners=False)
+        return feat + self.proj(ctx_up)
+
+
+class TopFormerWrapper(nn.Module):
+    """TopFormer: MobileNetV2 backbone + Token Pyramid + Transformer + Context Injection."""
+
+    _CFGS = {
+        "tiny":  dict(mv2="mobilenetv2_050", feat_idx=(1, 2, 3, 4), depth=4, heads=4),
+        "small": dict(mv2="mobilenetv2_075", feat_idx=(1, 2, 3, 4), depth=4, heads=8),
+        "base":  dict(mv2="mobilenetv2_100", feat_idx=(1, 2, 3, 4), depth=6, heads=8),
+    }
+
+    def __init__(
+        self,
+        backbone: nn.Module,
+        channels: list[int],
+        num_classes: int,
+        depth: int = 4,
+        heads: int = 4,
+        pool_size: int = 16,
+    ):
+        super().__init__()
+        self.backbone  = backbone
+        self.pool_size = pool_size
+        total_dim = sum(channels)
+
+        self.tpm_pools = nn.ModuleList([nn.AdaptiveAvgPool2d(pool_size) for _ in channels])
+        self.transformer = nn.Sequential(*[_TransformerBlock(total_dim, heads) for _ in range(depth)])
+        self.cims = nn.ModuleList([_ContextInjection(c, c) for c in channels])
+
+        # Project all scales to channels[0] before fusing
+        fuse_dim = channels[0]
+        self.fuse_projs = nn.ModuleList([
+            nn.Sequential(nn.Conv2d(c, fuse_dim, 1, bias=False), nn.BatchNorm2d(fuse_dim), nn.ReLU(inplace=True))
+            if c != fuse_dim else nn.Identity()
+            for c in channels
+        ])
+        self.head = nn.Conv2d(fuse_dim, num_classes, 1)
+        self._channels = channels
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        B, C, H, W = x.shape
+        feats = self.backbone(x)                        # list of 4 feature maps
+
+        # Token Pyramid Module: pool each scale → [B, P*P, C_i], concat
+        tokens = torch.cat(
+            [pool(f).flatten(2).transpose(1, 2) for pool, f in zip(self.tpm_pools, feats)],
+            dim=-1,
+        )                                               # [B, P*P, sum_C]
+
+        tokens = self.transformer(tokens)               # [B, P*P, sum_C]
+
+        # Context Injection: split tokens back per scale and add to features
+        offset = 0
+        P = self.pool_size
+        enhanced = []
+        for cim, feat, c in zip(self.cims, feats, self._channels):
+            ctx = tokens[:, :, offset : offset + c]     # [B, P*P, c]
+            ctx = ctx.transpose(1, 2).reshape(B, c, P, P)
+            enhanced.append(cim(feat, ctx))
+            offset += c
+
+        # Fuse: project all scales to fuse_dim, upsample to finest resolution, sum
+        out = self.fuse_projs[0](enhanced[0])
+        for proj, f in zip(self.fuse_projs[1:], enhanced[1:]):
+            out = out + F.interpolate(proj(f), size=out.shape[-2:], mode="bilinear", align_corners=False)
+
+        out = self.head(out)
+        return F.interpolate(out, size=(H, W), mode="bilinear", align_corners=False)
+
+
+def _get_topformer(
+    variant: str = "tiny",
+    num_classes: int = 210,
+    in_channels: int = 3,
+    img_size: int = 256,
+    **kwargs: Any,
+) -> nn.Module:
+    try:
+        import timm
+    except ImportError:
+        raise ImportError("TopFormer requires: pip install timm")
+    cfg = TopFormerWrapper._CFGS.get((variant or "tiny").lower(), TopFormerWrapper._CFGS["tiny"])
+    backbone = timm.create_model(
+        cfg["mv2"], pretrained=False, features_only=True,
+        out_indices=cfg["feat_idx"], in_chans=in_channels,
+    )
+    channels = backbone.feature_info.channels()
+    return TopFormerWrapper(
+        backbone=backbone,
+        channels=list(channels),
+        num_classes=num_classes,
+        depth=cfg["depth"],
+        heads=cfg["heads"],
+    )
+
+
+# =============================================================================
+# SeaFormer (ICLR 2023) – Squeeze-Enhanced Axial Transformer
+# Wan et al., "SeaFormer: Squeeze-Enhanced Axial Transformer for Mobile Semantic Segmentation"
+# standalone (no mmcv); uses timm MobileNetV2 backbone
+# encoder: "tiny" (default) | "base" | "large"
+# =============================================================================
+
+class _SEAA(nn.Module):
+    """Squeeze-Enhanced Axial Attention block.
+
+    Squeezes the feature map to a small context, runs cross-attention between
+    the full feature and the squeezed context, then restores the resolution.
+    """
+
+    def __init__(self, dim: int, squeeze_size: int = 8, heads: int = 4):
+        super().__init__()
+        self.squeeze = nn.AdaptiveAvgPool2d(squeeze_size)
+        self.norm_q  = nn.LayerNorm(dim)
+        self.norm_kv = nn.LayerNorm(dim)
+        self.attn    = nn.MultiheadAttention(dim, heads, batch_first=True)
+        self.proj    = nn.Sequential(
+            nn.Conv2d(dim, dim, 1, bias=False), nn.BatchNorm2d(dim), nn.ReLU(inplace=True)
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        B, C, H, W = x.shape
+        # Squeeze global context
+        ctx = self.squeeze(x).flatten(2).transpose(1, 2)   # [B, sq*sq, C]
+        q   = self.norm_q(x.flatten(2).transpose(1, 2))    # [B, H*W, C]
+        kv  = self.norm_kv(ctx)
+        out, _ = self.attn(q, kv, kv, need_weights=False)  # [B, H*W, C]
+        out = out.transpose(1, 2).reshape(B, C, H, W)
+        return x + self.proj(out)
+
+
+class SeaFormerWrapper(nn.Module):
+    """SeaFormer: MobileNetV2 backbone + SEAA at each scale + fusion head."""
+
+    _CFGS = {
+        "tiny":  dict(mv2="mobilenetv2_050", feat_idx=(1, 2, 3, 4), heads=4, squeeze=4),
+        "base":  dict(mv2="mobilenetv2_075", feat_idx=(1, 2, 3, 4), heads=4, squeeze=6),
+        "large": dict(mv2="mobilenetv2_100", feat_idx=(1, 2, 3, 4), heads=8, squeeze=8),
+    }
+
+    def __init__(
+        self,
+        backbone: nn.Module,
+        channels: list[int],
+        num_classes: int,
+        heads: int = 4,
+        squeeze_size: int = 8,
+    ):
+        super().__init__()
+        self.backbone = backbone
+        self.seaa_blocks = nn.ModuleList(
+            [_SEAA(c, squeeze_size=squeeze_size, heads=min(heads, c // 32) or 1)
+             for c in channels]
+        )
+        # Fuse all scales to finest resolution
+        fused_dim = channels[0]
+        self.fuse_convs = nn.ModuleList([
+            nn.Sequential(
+                nn.Conv2d(c, fused_dim, 1, bias=False),
+                nn.BatchNorm2d(fused_dim),
+                nn.ReLU(inplace=True),
+            ) for c in channels[1:]
+        ])
+        self.head = nn.Conv2d(fused_dim, num_classes, 1)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        B, C, H, W = x.shape
+        feats = self.backbone(x)
+
+        # Apply SEAA at each scale
+        feats = [seaa(f) for seaa, f in zip(self.seaa_blocks, feats)]
+
+        # Fuse: upsample coarser scales to finest, then sum
+        fine = feats[0]
+        for conv, f in zip(self.fuse_convs, feats[1:]):
+            fine = fine + F.interpolate(conv(f), size=fine.shape[-2:],
+                                        mode="bilinear", align_corners=False)
+
+        out = self.head(fine)
+        return F.interpolate(out, size=(H, W), mode="bilinear", align_corners=False)
+
+
+def _get_seaformer(
+    variant: str = "tiny",
+    num_classes: int = 210,
+    in_channels: int = 3,
+    img_size: int = 256,
+    **kwargs: Any,
+) -> nn.Module:
+    try:
+        import timm
+    except ImportError:
+        raise ImportError("SeaFormer requires: pip install timm")
+    cfg = SeaFormerWrapper._CFGS.get((variant or "tiny").lower(), SeaFormerWrapper._CFGS["tiny"])
+    backbone = timm.create_model(
+        cfg["mv2"], pretrained=False, features_only=True,
+        out_indices=cfg["feat_idx"], in_chans=in_channels,
+    )
+    channels = backbone.feature_info.channels()
+    return SeaFormerWrapper(
+        backbone=backbone,
+        channels=list(channels),
+        num_classes=num_classes,
+        heads=cfg["heads"],
+        squeeze_size=cfg["squeeze"],
+    )
